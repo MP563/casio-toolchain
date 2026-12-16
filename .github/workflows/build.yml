@@ -1,0 +1,58 @@
+name: Toolchain Casio
+
+# A mettre dans un depot PUBLIC (par exemple "casio-toolchain") sous
+# .github/workflows/toolchain.yml, puis : onglet Actions > "Toolchain Casio" > Run workflow.
+# Compile la chaine d'outils (GCC SuperH, fxsdk, gint : environ 1 h) et la publie
+# dans une Release GitHub, pour qu'elle puisse etre telechargee et utilisee ailleurs.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  toolchain:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    steps:
+      - name: Dependances systeme
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git curl unzip cmake python3 python3-pil \
+            libusb-1.0-0-dev libudisks2-dev libsdl2-dev libgmp-dev libmpfr-dev libmpc-dev \
+            texinfo bison flex libpng-dev libncurses-dev zstd
+
+      - name: Installer la chaine d'outils
+        run: |
+          set -e
+          export PATH="$HOME/.local/bin:$PATH"
+          git config --global http.version HTTP/1.1
+          git config --global http.postBuffer 524288000
+          cd ~
+          git clone https://gitea.planet-casio.com/Lephenixnoir/GiteaPC.git
+          (cd GiteaPC && printf 'y\n-\n' | ./install.sh)
+          command -v giteapc || { echo "ERREUR: GiteaPC n'est pas installe"; exit 1; }
+          retry() { for i in 1 2 3 4 5 6; do yes y 2>/dev/null | "$@" && return 0; echo "essai $i echoue"; sleep 15; done; return 1; }
+          retry giteapc install Lephenixnoir/fxsdk Lephenixnoir/sh-elf-binutils Lephenixnoir/sh-elf-gcc
+          retry giteapc install Lephenixnoir/OpenLibm Vhex-Kernel-Core/fxlibc
+          retry giteapc install Lephenixnoir/sh-elf-gcc
+          retry giteapc install Lephenixnoir/gint
+
+      - name: Emballer
+        run: |
+          set -e
+          du -sh "$HOME/.local"
+          tar -C "$HOME" -cf - .local | zstd -19 -T0 -o "$RUNNER_TEMP/casio-toolchain.tar.zst"
+          ls -lh "$RUNNER_TEMP/casio-toolchain.tar.zst"
+
+      - name: Publier dans une Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          TAG=toolchain-$(date +%Y%m%d)
+          gh release create "$TAG" "$RUNNER_TEMP/casio-toolchain.tar.zst" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Chaine d'outils Casio $TAG" \
+            --notes "Contenu de ~/.local (sh-elf-gcc, fxsdk, gint, fxlibc) compile sur ubuntu-22.04. A extraire dans le dossier personnel."
+          echo "Release publiee : $TAG" >> "$GITHUB_STEP_SUMMARY"
